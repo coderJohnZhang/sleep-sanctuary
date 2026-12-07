@@ -1,0 +1,17 @@
+{
+  "name": "静谧 · 助眠空间",
+  "short_name": "助眠空间",
+  "description": "离线 Web Audio 自然声景、定时淡出与睡前呼吸引导",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'><rect width='192' height='192' rx='44' fill='%230e1628'/><circle cx='96' cy='96' r='48' fill='%237aa2f7'/></svg>",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}
