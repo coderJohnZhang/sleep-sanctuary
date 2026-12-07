@@ -12,7 +12,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && /^sleep-sanctuary-(?:single-)?v\d+$/.test(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -20,22 +20,28 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
-  if (new URL(req.url).origin !== self.location.origin) return;
+  const url = new URL(req.url);
+  if (!url.href.startsWith(self.registration.scope)) return;
+
   if (req.mode === 'navigate') {
+    const index = new URL('./index.html', self.registration.scope);
+    const root = new URL('./', self.registration.scope);
+    if (url.pathname !== root.pathname && url.pathname !== index.pathname) return;
     event.respondWith(
       fetch(req)
-        .then((res) => {
+        .then(async (res) => {
           if (res && res.status === 200 && res.type === 'basic') {
             const copy = res.clone();
-            caches.open(CACHE).then((cache) => cache.put(req, copy));
+            await caches.open(CACHE).then((cache) => cache.put(index.href, copy)).catch(() => {});
           }
           return res;
         })
-        .catch(() => caches.match(req).then((hit) => hit || caches.match('./index.html')))
+        .catch(() => caches.match(index.href, { cacheName: CACHE }))
     );
     return;
   }
+
   event.respondWith(
-    caches.match(req).then((hit) => hit || fetch(req))
+    caches.match(req, { cacheName: CACHE }).then((hit) => hit || fetch(req))
   );
 });

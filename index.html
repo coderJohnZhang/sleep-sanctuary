@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'none'; script-src 'sha256-SzEh+Q5NpsA5eZjA5aHJwQuHKy4EZ6It3le1/CdtWtc=' 'sha256-lj3LXXLyKmeQqGfJk6N+WYbHjJuGA4qesvTNmzc2euA='; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';"
+    content="default-src 'none'; script-src 'sha256-SzEh+Q5NpsA5eZjA5aHJwQuHKy4EZ6It3le1/CdtWtc=' 'sha256-ZM8+xtYVWUIplL5SjLGJg8sZXHWTYcyJKAAEJNlst8M='; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';"
   />
   <meta name="theme-color" content="#070b14" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -608,6 +608,7 @@ starfield: document.getElementById('starfield')
 };
 let currentPreset = 'rainy-hearth';
 let timerInterval = null;
+let timerStartAtMs = 0;
 let timerEndAtMs = 0;
 let remainingSeconds = 0;
 let fadeDurationSeconds = 30;
@@ -685,13 +686,9 @@ streak: 0,
 lastDate: '',
 lastMix: null
 };
-let sessionMinutesAccumulated = 0;
-function todayKey() {
-const d = new Date();
-return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-function yesterdayKey() {
-const d = new Date(Date.now() - 86400000);
+let playbackLastMeasuredAt = null;
+let uncountedPlaybackMs = 0;
+function localDateKey(d) {
 return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 function loadSleepStats() {
@@ -735,10 +732,12 @@ if (dom.statMinutes) dom.statMinutes.textContent = String(sleepStats.totalMinute
 if (dom.statStreak) dom.statStreak.textContent = String(sleepStats.streak);
 }
 function recordSleepActivity(minutesDelta = 0) {
-const today = todayKey();
+const date = new Date();
+const today = localDateKey(date);
 if (sleepStats.lastDate !== today) {
+date.setDate(date.getDate() - 1);
 sleepStats.nights += 1;
-sleepStats.streak = sleepStats.lastDate === yesterdayKey() ? sleepStats.streak + 1 : 1;
+sleepStats.streak = sleepStats.lastDate === localDateKey(date) ? sleepStats.streak + 1 : 1;
 sleepStats.lastDate = today;
 }
 if (minutesDelta > 0) {
@@ -751,6 +750,20 @@ currentPreset
 };
 saveSleepStats();
 renderSleepStats();
+}
+function measurePlayback() {
+if (playbackLastMeasuredAt === null) return;
+const now = performance.now();
+uncountedPlaybackMs += now - playbackLastMeasuredAt;
+playbackLastMeasuredAt = now;
+const minutes = Math.floor(uncountedPlaybackMs / 60000);
+uncountedPlaybackMs %= 60000;
+recordSleepActivity(minutes);
+}
+function pausePlayback(options) {
+measurePlayback();
+playbackLastMeasuredAt = null;
+engine.pause(options);
 }
 function renderTracks() {
 dom.tracksGrid.replaceChildren();
@@ -821,12 +834,16 @@ dom.playbackStatus.textContent = '已暂停，点击继续播放';
 }
 async function togglePlayback() {
 if (engine.isPlaying) {
-engine.pause();
+pausePlayback();
 } else {
-engine.setFadeMultiplier(1.0);
+const fade = getTimerFade();
+engine.setFadeMultiplier(fade.ratio);
 await engine.start();
+playbackLastMeasuredAt = performance.now();
+recordSleepActivity();
 }
 updatePlayUI();
+if (!timerEndAtMs) updateTimerUI();
 }
 function applyPreset(presetKey) {
 const preset = PRESETS[presetKey];
@@ -860,12 +877,18 @@ return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 function formatFadeLabel(sec) {
 return sec >= 60 ? `${Math.round(sec / 60)} 分钟` : `${sec} 秒`;
 }
-function updateTimerUI() {
+function getTimerFade(now = Date.now()) {
+if (!timerEndAtMs) return { ratio: 1, isFading: false };
+const remainingMs = timerEndAtMs - now;
+const fadeMs = Math.min(fadeDurationSeconds * 1000, timerEndAtMs - timerStartAtMs);
+return {
+ratio: Math.max(0, Math.min(1, remainingMs / fadeMs)),
+isFading: remainingMs <= fadeMs
+};
+}
+function updateTimerUI({ ratio = 1, isFading = false } = {}) {
 dom.timerDisplay.textContent = formatMMSS(remainingSeconds);
 if (remainingSeconds > 0) {
-const effectiveFade = Math.min(fadeDurationSeconds, Math.max(10, Math.floor(remainingSeconds)));
-const isFading = remainingSeconds <= fadeDurationSeconds;
-const ratio = isFading ? Math.max(0, Math.min(1, remainingSeconds / effectiveFade)) : 1;
 dom.timerBadge.textContent = isFading ? '淡出中' : '计时中';
 dom.timerBadge.classList.add('running');
 dom.fadeProgressWrap.hidden = !isFading;
@@ -887,25 +910,21 @@ dom.dimTimerText.textContent = engine.isPlaying ? '助眠声景运行中' : '助
 }
 }
 function tickSleepTimer() {
-const diffMs = timerEndAtMs - Date.now();
+const now = Date.now();
+const diffMs = timerEndAtMs - now;
 remainingSeconds = Math.max(0, Math.ceil(diffMs / 1000));
-if (remainingSeconds > 0 && remainingSeconds <= fadeDurationSeconds) {
-const ratio = Math.max(0, Math.min(1, diffMs / (fadeDurationSeconds * 1000)));
-engine.setFadeMultiplier(ratio);
-} else if (remainingSeconds > fadeDurationSeconds) {
-engine.setFadeMultiplier(1.0);
-}
+const fade = getTimerFade(now);
+engine.setFadeMultiplier(fade.ratio);
 if (remainingSeconds <= 0) {
 clearInterval(timerInterval);
 timerInterval = null;
 timerEndAtMs = 0;
 remainingSeconds = 0;
-engine.pause({ suspendAfterFade: true });
-engine.setFadeMultiplier(1.0);
+pausePlayback({ suspendAfterFade: true });
 updatePlayUI();
 dom.timerPresets.querySelectorAll('.timer-chip').forEach((b) => b.classList.remove('active'));
 }
-updateTimerUI();
+updateTimerUI(fade);
 }
 function startSleepTimer(minutes) {
 if (timerInterval) {
@@ -924,10 +943,9 @@ updateTimerUI();
 return;
 }
 const totalMs = Math.round(minutes * 60 * 1000);
-timerEndAtMs = Date.now() + totalMs;
-remainingSeconds = Math.ceil(totalMs / 1000);
-engine.setFadeMultiplier(1.0);
-updateTimerUI();
+timerStartAtMs = Date.now();
+timerEndAtMs = timerStartAtMs + totalMs;
+tickSleepTimer();
 if (!engine.isPlaying) {
 togglePlayback();
 }
@@ -1029,6 +1047,7 @@ saveState();
 });
 dom.presetRow.addEventListener('click', (e) => {
 const btn = e.target.closest('.preset-chip');
+if (!btn) return;
 applyPreset(btn.dataset.preset);
 });
 dom.resetMixBtn.addEventListener('click', resetMix);
@@ -1055,7 +1074,8 @@ startSleepTimer(Number(btn.dataset.minutes));
 dom.fadeDurationSelect.addEventListener('change', (e) => {
 fadeDurationSeconds = Number(e.target.value) || 30;
 saveState();
-updateTimerUI();
+if (timerEndAtMs) tickSleepTimer();
+else updateTimerUI();
 });
 dom.startCustomTimerBtn.addEventListener('click', () => {
 const mins = Number(dom.customMinutesInput.value);
@@ -1107,7 +1127,6 @@ saveState();
 if (!engine.isPlaying) {
 await togglePlayback();
 }
-if (e.key === 'Enter') dom.submitUnlockCodeBtn.click();
 });
 dom.breathModeSelect.addEventListener('change', () => {
 if (breathRunning) {
@@ -1154,11 +1173,16 @@ initStarfield();
 bindEvents();
 setupMediaSession();
 registerServiceWorker();
-window.setInterval(() => {
-if (engine.isPlaying) {
-recordSleepActivity(1);
+window.setInterval(measurePlayback, 60000);
+window.addEventListener('pagehide', () => {
+measurePlayback();
+playbackLastMeasuredAt = null;
+});
+window.addEventListener('pageshow', () => {
+if (engine.isPlaying && playbackLastMeasuredAt === null) {
+playbackLastMeasuredAt = performance.now();
 }
-}, 60000);
+});
 </script>
 </body>
 </html>
